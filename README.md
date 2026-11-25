@@ -34,11 +34,4 @@ Si può anche **installare** come app dal browser, oppure scaricare `index.html`
 I video **non vengono caricati da nessuna parte**: SpinCut lavora tutto dentro il tuo browser.
 I progetti restano salvati nel browser del computer che usi.
 
-## Crediti
-
-Sviluppato da **Andrea3DLab**.
-
-Beyblade, Beyblade X e i nomi dei pezzi sono marchi di Takara Tomy e Hasbro. SpinCut è un progetto di appassionati,
-non affiliato né approvato da Takara Tomy o Hasbro. Le immagini dei pezzi appartengono ai rispettivi proprietari e sono usate con autorizzazione.
-
 © 2026 Andrea3DLab — tutti i diritti riservati. Vedi [LICENSE](LICENSE).
