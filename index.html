@@ -1024,7 +1024,7 @@ input[type=range]::-webkit-slider-thumb{box-shadow:0 0 0 3px rgba(155,107,255,.4
         </div>
         <div class="grp" id="styleGrp">
           <div class="grp-h">Personalizza <button class="link" id="styleReset" type="button">Ripristina</button></div>
-          <div class="prop"><label>Tema</label><div class="seg wide" data-style="theme"><button data-v="dark">Scuro</button><button data-v="light">Chiaro</button><button data-v="team">Colori blader</button></div></div>
+          <div class="prop"><label>Tema</label><div class="seg wide" data-style="theme"><button data-v="dark">Scuro</button><button data-v="light">Chiaro</button><button data-v="team" title="Colori dei blader">Blader</button><button data-v="glitch" title="Colori divisi, scanline e scatti a intermittenza">Glitch</button></div></div>
           <div class="prop"><label>Accento</label><div class="row" id="stAccent"></div></div>
           <div class="prop"><label>Tabellone</label><div class="seg wide" data-style="sbPos"><button data-v="top">In alto</button><button data-v="topleft">Compatto</button><button data-v="bottom">In basso</button></div></div>
           <div class="prop"><label>Forma</label><div class="seg wide" data-style="shape"><button data-v="slant">Obliqua</button><button data-v="square">Squadrata</button><button data-v="round">Tonda</button><button data-v="cut">Smussata</button></div></div>
@@ -1335,14 +1335,14 @@ let tlDirty = true, liveDirty = true;
 // graphic theme derived from the user's style settings
 function theme() {
   const st = S.exp.style, acc = st.accent;
-  const light = st.theme === 'light';
+  const light = st.theme === 'light', glitch = st.theme === 'glitch';
   return {
-    team: st.theme === 'team', light,
-    panel: light ? 'rgba(245,245,247,.96)' : 'rgba(13,14,17,.92)',
+    team: st.theme === 'team', light, glitch,
+    panel: light ? 'rgba(245,245,247,.96)' : glitch ? 'rgba(9,6,18,.9)' : 'rgba(13,14,17,.92)',
     text: light ? '#111214' : '#ffffff',
     sub: light ? 'rgba(17,18,20,.58)' : 'rgba(255,255,255,.6)',
     mid: acc, midText: (hexRgb(acc).reduce((a, b) => a + b, 0) > 600) ? '#111214' : '#ffffff',
-    line: light ? 'rgba(0,0,0,.1)' : 'rgba(255,255,255,.08)',
+    line: light ? 'rgba(0,0,0,.1)' : glitch ? 'rgba(0,255,234,.16)' : 'rgba(255,255,255,.08)',
     accent: acc,
   };
 }
@@ -3543,7 +3543,8 @@ const STYLE_PRESETS = [
   { id: 'classic', name: 'Classico', font: 'russo', style: { theme: 'team', accent: '#ef4444', sbPos: 'bottom', shape: 'round', finishStyle: 'minimal' } },
   { id: 'mono', name: 'Mono', font: 'barlow', style: { theme: 'dark', accent: '#e5e7eb', sbPos: 'top', shape: 'square', finishStyle: 'minimal' } },
   { id: 'fire', name: 'Fuoco', font: 'kanit', style: { theme: 'dark', accent: '#f97316', sbPos: 'top', shape: 'slant', finishStyle: 'stamp' } },
-  { id: 'glitch', name: 'Glitch', font: 'chakra', style: { theme: 'dark', accent: '#ff8a3d', sbPos: 'topleft', shape: 'cut', finishStyle: 'glitch' } },
+  { id: 'glitch', name: 'Glitch', font: 'chakra', style: { theme: 'glitch', accent: '#ff2bd6', sbPos: 'topleft', shape: 'cut', finishStyle: 'glitch' } },
+  { id: 'glitchwide', name: 'Glitch TV', font: 'orbitron', style: { theme: 'glitch', accent: '#00f0ff', sbPos: 'top', shape: 'slant', finishStyle: 'glitch' } },
   { id: 'comic', name: 'Fumetto', font: 'bangers', style: { theme: 'team', accent: '#facc15', sbPos: 'top', shape: 'round', finishStyle: 'stamp' } },
   { id: 'tactical', name: 'Tattico', font: 'blackops', style: { theme: 'dark', accent: '#84cc16', sbPos: 'topleft', shape: 'cut', finishStyle: 'band' } },
   { id: 'retro', name: 'Retrowave', font: 'audiowide', style: { theme: 'dark', accent: '#ec4899', sbPos: 'bottom', shape: 'round', finishStyle: 'glitch' } },
@@ -4119,9 +4120,9 @@ class Renderer {
       case 'clip': {
         const T = Tsrc ?? this.src.offset + this.src.el.currentTime, m = S.matches[c.idx], ft = m && finMoment(m);
         if (!this.offline && ft != null && !c.finFired && T >= ft && ft >= c.from - .05) { c.finFired = true; SFX.play(m.winner === 'draw' ? 'draw' : m.finish, .02); if (m.winner === 0 || m.winner === 1) SFX.play('point', .95); }
-        this.drawVideoLayer(g, this.src, 1); drawBattleGraphics(this, g, T, c.idx, scoreTimeline()); if (c.rate > 1) this.drawSpeedBadge(g, c.rate); break;
+        this.drawVideoLayer(g, this.src, 1); if (S.exp.style.theme === 'glitch') this.glitchFrame(g, t, 3 + c.idx); drawBattleGraphics(this, g, T, c.idx, scoreTimeline()); if (c.rate > 1) this.drawSpeedBadge(g, c.rate); break;
       }
-      case 'replay': { const T = Tsrc ?? this.src.offset + this.src.el.currentTime, p = clamp((T - c.from) / (c.to - c.from), 0, 1); this.drawVideoLayer(g, this.src, 1 + .2 * easeInOut(p)); this.drawReplayOverlay(g, (T - c.from) / c.rate, c, p); break; }
+      case 'replay': { const T = Tsrc ?? this.src.offset + this.src.el.currentTime, p = clamp((T - c.from) / (c.to - c.from), 0, 1); this.drawVideoLayer(g, this.src, 1 + .2 * easeInOut(p)); if (S.exp.style.theme === 'glitch') this.glitchFrame(g, t, 5 + c.idx); this.drawReplayOverlay(g, (T - c.from) / c.rate, c, p); break; }
       case 'finish': this.drawFinish(g, t + (c.off || 0), c.off ? Object.assign({}, c, { dur: FIN_DUR }) : c, true); break;
       case 'outro': this.drawOutro(g, t, c); break;
       case 'novideo': this.drawNoVideo(g, t, c); break;
@@ -5956,6 +5957,86 @@ const gameOfStep = c => c && isNum(c.g) ? c.g : (c && isNum(c.idx) && S.matches[
 for (const k of ['drawClipOverlay', 'drawFinish', 'drawReplayOverlay', 'drawIntro', 'drawOutro', 'drawNoVideo']) {
   const f = Renderer.prototype[k];
   Renderer.prototype[k] = function (g, t, c, ...rest) { return inGame(gameOfStep(c), () => f.call(this, g, t, c, ...rest)); };
+}
+// ---------- "Glitch" theme: every graphic is drawn on its own layer, then shown with split colors,
+// scanlines and, in short bursts, sliced and shifted. Deterministic in time, so preview and export match.
+const hash01 = x => { const v = Math.sin(x * 12.9898 + 78.233) * 43758.5453; return v - Math.floor(v); };
+const seedOf = (k, c) => (k.length * 7 + (c && isNum(c.idx) ? c.idx * 31 : 0) + (c && c.kind ? c.kind.length * 3 : 0)) % 97;
+function glitchBurst(t, seed) {
+  let a = t >= 0 && t < .32 ? 1 - t / .32 : 0;                          // every graphic enters with a burst
+  const k = Math.floor(t * 8), h = hash01(k * 7.13 + seed * 13.7);       // then short random bursts, about one every 2 s
+  if (t > .5 && h > .94) a = Math.max(a, .3 + .7 * hash01(k * 3.1 + seed));
+  return a;
+}
+Renderer.prototype.fxCanvas = function (k) {
+  const a = this.fxc || (this.fxc = []); let c = a[k];
+  if (!c) c = a[k] = document.createElement('canvas');
+  if (c.width !== this.W || c.height !== this.H) { c.width = this.W; c.height = this.H; }
+  const x = c.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, this.W, this.H);
+  return [c, x];
+};
+Renderer.prototype.scanPattern = function (x) {
+  const s = Math.max(2, Math.round(4 * this.u)), key = s;
+  if (!this.scanP || this.scanK !== key) {
+    const c = document.createElement('canvas'); c.width = 4; c.height = s; const q = c.getContext('2d');
+    q.fillStyle = 'rgba(0,0,0,.26)'; q.fillRect(0, 0, 4, Math.max(1, Math.round(s * .4)));
+    this.scanP = c; this.scanK = key;
+  }
+  return x.createPattern(this.scanP, 'repeat');
+};
+Renderer.prototype.glitchLayer = function (g, t, seed, paint) {
+  const { W, H, u } = this, amt = glitchBurst(t, seed), k = Math.floor(t * 24);
+  const [L, lg] = this.fxCanvas(0); paint(lg);
+  lg.save(); lg.globalCompositeOperation = 'source-atop';
+  lg.fillStyle = this.scanPattern(lg); lg.fillRect(0, 0, W, H);                       // scanlines, on the graphics only
+  const by = ((t * .33 + seed * .01) % 1) * (H * 1.4) - H * .2;                        // a soft bright band rolling down
+  const bg = lg.createLinearGradient(0, by - 60 * u, 0, by + 60 * u); bg.addColorStop(0, 'rgba(255,255,255,0)'); bg.addColorStop(.5, 'rgba(255,255,255,.07)'); bg.addColorStop(1, 'rgba(255,255,255,0)');
+  lg.fillStyle = bg; lg.fillRect(0, by - 60 * u, W, 120 * u);
+  if (amt > .02) {                                                                    // colored blocks in the bursts
+    const cols = [S.exp.style.accent || '#ff2bd6', '#00f0ff', '#ff2bd6', '#ffffff'], n = 3 + Math.round(7 * amt);
+    for (let i = 0; i < n; i++) {
+      const r = j => hash01(k * 17.3 + i * 5.7 + j * 1.9 + seed);
+      lg.globalAlpha = .55 + .4 * r(1); lg.fillStyle = cols[Math.floor(r(2) * cols.length)];
+      lg.fillRect(r(3) * W, r(4) * H, (16 + 180 * r(5)) * u, (2 + 12 * r(6)) * u);
+    }
+  }
+  lg.restore();
+  // split the colors: cyan copy to the left, red copy added to the right
+  const tint = (idx, col) => { const [c, x] = this.fxCanvas(idx); x.drawImage(L, 0, 0); x.globalCompositeOperation = 'multiply'; x.fillStyle = col; x.fillRect(0, 0, W, H); x.globalCompositeOperation = 'destination-in'; x.drawImage(L, 0, 0); x.globalCompositeOperation = 'source-over'; return c; };
+  const C = tint(1, '#00ffff'), Rd = tint(2, '#ff0000'), d = (2 + 13 * amt) * u;
+  g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1;
+  if (amt > .05) {                                                                    // sliced and shifted
+    let y = 0, i = 0;
+    while (y < H) {
+      const r = j => hash01(k * 9.1 + i * 3.3 + j * 2.1 + seed), h = Math.max(2, (6 + 70 * r(1)) * u), dx = r(2) > .45 ? (r(3) - .5) * 2 * amt * 90 * u : 0;
+      g.globalCompositeOperation = 'source-over'; g.drawImage(C, 0, y, W, h, -d + dx, y, W, h);
+      g.globalCompositeOperation = 'lighter'; g.drawImage(Rd, 0, y, W, h, d + dx, y, W, h);
+      y += h; i++;
+    }
+  } else {
+    g.drawImage(C, -d, 0); g.globalCompositeOperation = 'lighter'; g.drawImage(Rd, d, 0);
+  }
+  g.restore();
+};
+// the video itself also jumps for a moment when a battle or a replay starts
+Renderer.prototype.glitchFrame = function (g, t, seed) {
+  const amt = glitchBurst(t, seed); if (amt < .05) return;
+  const { W, H, u } = this, k = Math.floor(t * 24), src = g.canvas;
+  g.save(); g.setTransform(1, 0, 0, 1, 0, 0);
+  for (let i = 0; i < 4 + 6 * amt; i++) {
+    const r = j => hash01(k * 5.3 + i * 7.7 + j * 1.3 + seed), y = r(1) * H, h = (8 + 90 * r(2)) * u, dx = (r(3) - .5) * 2 * amt * 120 * u;
+    g.drawImage(src, 0, y, W, h, dx, y, W, h);
+  }
+  g.restore();
+};
+for (const k of ['drawClipOverlay', 'drawFinish', 'drawReplayOverlay', 'drawIntro', 'drawOutro', 'drawNoVideo', 'drawRecap', 'drawDead']) {
+  const f = Renderer.prototype[k];
+  Renderer.prototype[k] = function (g, t, c, ...rest) {
+    if (this.inFx || S.exp.style.theme !== 'glitch') return f.call(this, g, t, c, ...rest);
+    this.inFx = true;
+    try { this.glitchLayer(g, isNum(t) ? t : 0, seedOf(k, c), lg => f.call(this, lg, t, c, ...rest)); }
+    finally { this.inFx = false; }
+  };
 }
 async function exportOffline(vcfg, acfg) {
   R.running = true;

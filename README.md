@@ -15,7 +15,7 @@ Il risultato è un video MP4 pronto per YouTube, Shorts, TikTok e Instagram.
 - **Beyblade usati**: il mazzo di ogni blader (Blade, Ratchet, Bit con le immagini dei pezzi) e il Beyblade di ogni battaglia, anche in ordine automatico.
 - **Battaglie senza video**: il risultato si inserisce a mano e il punteggio resta continuo.
 - **Riepilogo** con risultati, finish e Beyblade più vincenti, nell'app e (se vuoi) alla fine del video.
-- **Grafica**: 19 stili, font, sfondi per il formato verticale, 10 pacchetti di effetti sonori.
+- **Grafica**: 20 stili (tra cui il tema Glitch), font, sfondi per il formato verticale, 10 pacchetti di effetti sonori.
 - **Formati** 16:9, 9:16 e 1:1, fino al 4K.
 
 ## Come si usa
