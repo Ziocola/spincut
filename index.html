@@ -4002,7 +4002,7 @@ class Renderer {
   useClip(clip) { if (!clip) return; this.src = clip; const L = this.layoutFor(clip); this.vr = L.vr; this.sbY = L.sbY; }
   drawVideoLayer(g, clip, zoom = 1) {
     this.useClip(clip);
-    const { W, H, vr } = this, el = clip.el;
+    const { W, H, vr } = this, el = clip.snap || clip.el;
     if (S.exp.fit === 'blur') this.drawBackdrop(g, clip);
     else { g.fillStyle = '#000'; g.fillRect(0, 0, W, H); }
     const fr = clip.roi || defaultRoi();
@@ -4010,7 +4010,7 @@ class Renderer {
   }
   // what fills the frame around the whole video: blurred video (default), or a painted background cached per settings
   drawBackdrop(g, clip) {
-    const { W, H } = this, B = S.exp.bg || defaultBg(), el = clip.el;
+    const { W, H } = this, B = S.exp.bg || defaultBg(), el = clip.snap || clip.el;
     if (B.kind === 'blur' || (B.kind === 'image' && !bgImg)) {
       const mg = this.mid.getContext('2d'), mw = this.mid.width, mh = this.mid.height;
       if (this.canFilter) { mg.filter = 'blur(5px)'; drawCover(mg, el, clip.vw, clip.vh, -mw * .08, -mh * .08, mw * 1.16, mh * 1.16, .5, .5, 1); mg.filter = 'none'; }
@@ -5738,6 +5738,8 @@ const EXP_SPEED_MAX = 3;   // fastest playback while grabbing frames (× real ti
 Renderer.prototype.grabPiece = async function (clip, frames, rate, emit) {
   const el = clip.el, half = .5 / EXP_FPS * rate + 1e-4;
   P.activate(S.clips.indexOf(clip)); el.muted = true; el.pause(); this.src = clip;
+  const unsnap = () => { if (clip.snap) { try { clip.snap.close(); } catch (e) {} clip.snap = null; } };
+  unsnap();
   await seekSure(el, frames[0].ls);
   let i = 0;
   while (i < frames.length && frames[i].ls <= el.currentTime + half) { this.renderSourceFrame(frames[i], clip); emit(frames[i].f); i++; }
@@ -5745,8 +5747,11 @@ Renderer.prototype.grabPiece = async function (clip, frames, rate, emit) {
   if (i >= frames.length || this.stopped) return;
   const bySeek = async () => { for (; i < frames.length && !this.stopped; i++) { await seekSure(el, frames[i].ls); this.renderSourceFrame(frames[i], clip); emit(frames[i].f); await this.drain(); } };
   if (!('requestVideoFrameCallback' in el)) return bySeek();
-  let minD = Infinity, lastMt = el.currentTime, bad = 0, seen = 0, lastCb = performance.now(), done = false, held = false, gen = 0, wSeen = 0, wBad = 0;
-  el.playbackRate = clamp(rate * this.speed, .0625, 4);
+  // the gap between two source frames is measured once per video at normal speed (at higher speed the player
+  // may show only one frame in two, and that gap would look normal); until then the video plays at 1x
+  let minD = clip.fdur || Infinity, dz = [], calib = !clip.fdur, canSnap = typeof VideoFrame === 'function', lastMt = el.currentTime, bad = 0, seen = 0, lastCb = performance.now(), done = false, held = false, gen = 0, wSeen = 0, wBad = 0, fixing = false;
+  const speedNow = () => calib ? Math.min(this.speed, 1) : this.speed;
+  el.playbackRate = clamp(rate * speedNow(), .0625, 4);
   await new Promise(resolve => {
     let wd = null;
     // only the newest frame callback counts (an old one can fire after a pause)
@@ -5755,36 +5760,65 @@ Renderer.prototype.grabPiece = async function (clip, frames, rate, emit) {
     const onVis = () => {
       if (done) return;
       if (document.hidden) { if (!held) { held = true; gen++; el.pause(); } }
-      else if (held) { held = false; lastCb = performance.now(); req(); el.play().catch(() => {}); }
+      else if (held) { held = false; if (fixing) return; lastCb = performance.now(); req(); el.play().catch(() => {}); }
     };
     document.addEventListener('visibilitychange', onVis);
-    const finish = () => { if (done) return; done = true; clearInterval(wd); document.removeEventListener('visibilitychange', onVis); el.pause(); resolve(); };
+    const finish = () => { if (done) return; done = true; unsnap(); clearInterval(wd); document.removeEventListener('visibilitychange', onVis); el.pause(); resolve(); };
+    // a source frame was skipped by the decoder: take it (and any other late one) with precise seeks,
+    // then go on playing more slowly; the frame on screen is never used in its place
+    const recover = async () => {
+      fixing = true; gen++; el.pause(); unsnap();
+      const sp = this.speed; this.speed = Math.max(.25, sp * .6); this.speedCap = Math.max(.5, Math.min(this.speedCap || EXP_SPEED_MAX, sp * .85));
+      el.playbackRate = clamp(rate * speedNow(), .0625, 4);
+      try {
+        do {
+          lastCb = performance.now(); await seekSure(el, frames[i].ls); if (this.stopped) break;
+          this.renderSourceFrame(frames[i], clip); emit(frames[i].f); i++; await this.drain();
+        } while (i < frames.length && !this.stopped && frames[i].ls <= el.currentTime + half);
+      } catch (e) { this.grabErr = e; return finish(); }
+      fixing = false; lastMt = el.currentTime; wSeen = wBad = 0;
+      if (i >= frames.length || this.stopped) return finish();
+      if (held) return;
+      lastCb = performance.now(); req(); el.play().catch(() => {});
+    };
     const onFrame = (now, meta) => {
-      if (done || held) return;
+      if (done || held || fixing) return;
       lastCb = performance.now();
-      const mt = meta.mediaTime, d = mt - lastMt; if (d > 1e-4) minD = Math.min(minD, d); lastMt = mt;
+      let mt = meta.mediaTime;
+      if (canSnap) {
+        try {
+          const vf = new VideoFrame(el), ts = vf.timestamp / 1e6;
+          unsnap(); clip.snap = vf;
+          if (isFinite(ts) && Math.abs(ts - mt) < .25) mt = ts;
+        } catch (e) { canSnap = false; unsnap(); }
+      }
+      const prevT = lastMt, d = mt - lastMt; lastMt = mt;
+      // typical gap between frames, from a few steps at 1x (the median ignores odd steps)
+      if (calib && d > 1e-4 && d < .5) { dz.push(d); if (dz.length >= 9) { calib = false; minD = clip.fdur = dz.sort((a, b) => a - b)[4]; el.playbackRate = clamp(rate * speedNow(), .0625, 4); } }
       while (i < frames.length && frames[i].ls <= mt + half) {
-        // missed: the frame on screen is well past the one this output frame needs (the decoder could not keep up)
-        const miss = isFinite(minD) && mt - frames[i].ls > 1.6 * minD;
-        seen++; wSeen++; if (miss) { bad++; wBad++; }
+        // missed: the player jumped over at least one frame since the last callback, and the frame just before
+        // the one in hand would have been the right one for this output frame (so the one in hand is a frame late)
+        const miss = isFinite(minD) && mt - prevT > 1.5 * minD && mt - minD >= frames[i].ls - half - .15 * minD;
+        seen++; wSeen++;
+        if (miss) { bad++; wBad++; recover(); return; }
         this.renderSourceFrame(frames[i], clip); emit(frames[i].f); i++;
       }
-      // adjust the speed while playing: faster while every frame arrives, slower as soon as some are missed
+      // adjust the speed while playing: faster while every frame arrives (never above the ceiling set by a miss)
       if (wSeen >= 30) {
         const sp0 = this.speed;
-        if (!wBad) this.speed = Math.min(EXP_SPEED_MAX, this.speed * 1.2);
+        if (!wBad) this.speed = Math.min(EXP_SPEED_MAX, this.speedCap || EXP_SPEED_MAX, this.speed * 1.2);
         else if (wBad / wSeen > .05) this.speed = Math.max(.25, this.speed * .75);
-        if (this.speed !== sp0) el.playbackRate = clamp(rate * this.speed, .0625, 4);
+        if (this.speed !== sp0) el.playbackRate = clamp(rate * speedNow(), .0625, 4);
         wSeen = wBad = 0;
       }
       if (i >= frames.length || this.stopped) return finish();
-      if (this.queueFull()) { el.pause(); this.drain().then(() => { if (done || held) return; lastCb = performance.now(); req(); el.play().catch(() => {}); }); return; }
+      if (this.queueFull()) { el.pause(); this.drain().then(() => { if (done || held || fixing) return; lastCb = performance.now(); req(); el.play().catch(() => {}); }); return; }
       req();
     };
     // watchdog: background window, decoder hiccup or end of file → finish with precise seeks
     wd = setInterval(() => {
-      if (done || held || document.hidden) return;
-      if (performance.now() - lastCb > 1200 || el.ended) { done = true; gen++; clearInterval(wd); document.removeEventListener('visibilitychange', onVis); el.pause(); bySeek().then(resolve, e => { this.grabErr = e; resolve(); }); }
+      if (done || held || fixing || document.hidden) return;
+      if (performance.now() - lastCb > 1200 || el.ended) { done = true; gen++; unsnap(); clearInterval(wd); document.removeEventListener('visibilitychange', onVis); el.pause(); bySeek().then(resolve, e => { this.grabErr = e; resolve(); }); }
     }, 250);
     req();
     el.play().catch(() => { lastCb = 0; });
@@ -5792,6 +5826,7 @@ Renderer.prototype.grabPiece = async function (clip, frames, rate, emit) {
   if (this.grabErr) { const e = this.grabErr; this.grabErr = null; throw e; }
   // adapt the decoding speed: if source frames were missed, go slower on the next pieces
   if (seen > 10 && bad / seen > .03) this.speed = Math.max(.25, this.speed * .8);
+  this.grabStats = this.grabStats || { seen: 0, missed: 0 }; this.grabStats.seen += seen; this.grabStats.missed += bad;
 };
 
 // a battle whose video is missing: "no signal" card with the battle number, then the usual finish screen and score
