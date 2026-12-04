@@ -5734,10 +5734,176 @@ Renderer.prototype.renderVideoStep = async function (st, f0, f1, emit) {
   }
   if (this.src) this.drawVideoLayer(this.fg, this.src, st.kind === 'replay' ? 1.2 : 1);
 };
+// ---------- exact frames for the export: the video file is read and decoded directly (WebCodecs), so each
+// output frame gets exactly the picture it needs, at any speed. Playing the video and catching its frames is
+// used only when this browser or this file can't be decoded this way (it can skip or repeat frames).
+const EXP_DECODE = true;
+function mp4Boxes(u, s, e) {
+  const dv = new DataView(u.buffer, u.byteOffset, u.byteLength), out = [];
+  while (s + 8 <= e) {
+    let sz = dv.getUint32(s), hl = 8; const t = String.fromCharCode(u[s + 4], u[s + 5], u[s + 6], u[s + 7]);
+    if (sz === 1) { sz = Number(dv.getBigUint64(s + 8)); hl = 16; } else if (sz === 0) sz = e - s;
+    if (sz < hl || s + sz > e) break;
+    out.push({ t, s: s + hl, e: s + sz }); s += sz;
+  }
+  return out;
+}
+function mp4Find(u, b, ...path) { for (const t of path) b = b && mp4Boxes(u, b.s, b.e).find(x => x.t === t); return b; }
+async function demuxVideo(file) {
+  const rd = async (o, n) => new Uint8Array(await file.slice(o, o + n).arrayBuffer());
+  let o = 0, u = null, hl = 8;
+  while (o + 8 <= file.size) {
+    const h = await rd(o, 16), hv = new DataView(h.buffer); let sz = hv.getUint32(0); hl = 8;
+    const t = String.fromCharCode(h[4], h[5], h[6], h[7]);
+    if (sz === 1) { sz = Number(hv.getBigUint64(8)); hl = 16; } else if (sz === 0) sz = file.size - o;
+    if (sz < hl) break;
+    if (t === 'moov') { u = await rd(o, sz); break; }
+    o += sz;
+  }
+  if (!u) throw new Error('moov not found');
+  const dv = new DataView(u.buffer), root = { s: hl, e: u.length }, str = (a, n) => String.fromCharCode(...u.subarray(a, a + n));
+  const mv = mp4Find(u, root, 'mvhd'), movieTs = dv.getUint32(mv.s + (u[mv.s] === 1 ? 20 : 12));
+  const trak = mp4Boxes(u, root.s, root.e).filter(b => b.t === 'trak').find(t => { const h = mp4Find(u, t, 'mdia', 'hdlr'); return h && str(h.s + 8, 4) === 'vide'; });
+  if (!trak) throw new Error('no video track');
+  const mdhd = mp4Find(u, trak, 'mdia', 'mdhd'), ts = dv.getUint32(mdhd.s + (u[mdhd.s] === 1 ? 20 : 12));
+  // rotation stored in the track header (phones filming upright)
+  const tk = mp4Find(u, trak, 'tkhd'), mo = tk.s + (u[tk.s] === 1 ? 52 : 40);
+  let rot = Math.round(Math.atan2(dv.getInt32(mo + 4) / 65536, dv.getInt32(mo) / 65536) * 180 / Math.PI); rot = ((rot % 360) + 360) % 360;
+  if (rot % 90) throw new Error('odd rotation');
+  // edit list: where the track starts on the video's own time line
+  let shift = 0; const el = mp4Find(u, trak, 'edts', 'elst');
+  if (el) {
+    const v = u[el.s], n = dv.getUint32(el.s + 4); let q = el.s + 8, empty = 0, start = 0;
+    for (let k = 0; k < n; k++) {
+      const segDur = v === 1 ? Number(dv.getBigUint64(q)) : dv.getUint32(q), mt = v === 1 ? Number(dv.getBigInt64(q + 8)) : dv.getInt32(q + 4); q += v === 1 ? 20 : 12;
+      if (mt === -1) { empty += segDur / movieTs; continue; }
+      start = mt / ts; break;
+    }
+    shift = empty - start;
+  }
+  const stbl = mp4Find(u, trak, 'mdia', 'minf', 'stbl'), sd = mp4Find(u, stbl, 'stsd');
+  const e0 = sd.s + 8, fmt = str(e0 + 4, 4), cw = dv.getUint16(e0 + 32), ch = dv.getUint16(e0 + 34);
+  const kids = mp4Boxes(u, e0 + 86, e0 + dv.getUint32(e0)), hx = v => v.toString(16).padStart(2, '0');
+  let codec = null, desc = null;
+  if (fmt === 'avc1' || fmt === 'avc3') {
+    const b = kids.find(x => x.t === 'avcC'); if (!b) throw new Error('no avcC');
+    const c = u.subarray(b.s, b.e); desc = c.slice(); codec = fmt + '.' + hx(c[1]) + hx(c[2]) + hx(c[3]);
+  } else if (fmt === 'hvc1' || fmt === 'hev1') {
+    const b = kids.find(x => x.t === 'hvcC'); if (!b) throw new Error('no hvcC');
+    const c = u.subarray(b.s, b.e); desc = c.slice();
+    let fl = ((c[2] << 24) | (c[3] << 16) | (c[4] << 8) | c[5]) >>> 0, rv = 0;
+    for (let k = 0; k < 32; k++) { rv = ((rv << 1) | (fl & 1)) >>> 0; fl >>>= 1; }
+    const cons = [...c.subarray(6, 12)]; while (cons.length && !cons[cons.length - 1]) cons.pop();
+    codec = fmt + '.' + ['', 'A', 'B', 'C'][c[1] >> 6] + (c[1] & 31) + '.' + rv.toString(16) + '.' + ((c[1] >> 5) & 1 ? 'H' : 'L') + c[12] + cons.map(x => '.' + x.toString(16)).join('');
+  } else throw new Error('codec ' + fmt);
+  // sample tables: where each picture is in the file, its size, decode time, display time, keyframes
+  const stts = mp4Find(u, stbl, 'stts'), ctts = mp4Find(u, stbl, 'ctts'), stsz = mp4Find(u, stbl, 'stsz'), stsc = mp4Find(u, stbl, 'stsc'), stss = mp4Find(u, stbl, 'stss');
+  const stco = mp4Find(u, stbl, 'stco'), co64 = mp4Find(u, stbl, 'co64');
+  if (!stts || !stsz || !stsc || !(stco || co64)) throw new Error('sample tables missing');
+  const N = dv.getUint32(stsz.s + 8), fixed = dv.getUint32(stsz.s + 4);
+  if (!N) throw new Error('no samples');
+  const size = new Uint32Array(N), off = new Float64Array(N), pts = new Float64Array(N), key = new Uint8Array(N);
+  for (let k = 0; k < N; k++) size[k] = fixed || dv.getUint32(stsz.s + 12 + 4 * k);
+  let n = 0, d = 0;
+  for (let k = 0, ne = dv.getUint32(stts.s + 4); k < ne; k++) { const cnt = dv.getUint32(stts.s + 8 + 8 * k), del = dv.getUint32(stts.s + 12 + 8 * k); for (let j = 0; j < cnt && n < N; j++) { pts[n++] = d; d += del; } }
+  if (ctts) { n = 0; for (let k = 0, ne = dv.getUint32(ctts.s + 4); k < ne; k++) { const cnt = dv.getUint32(ctts.s + 8 + 8 * k), co = dv.getInt32(ctts.s + 12 + 8 * k); for (let j = 0; j < cnt && n < N; j++) pts[n++] += co; } }
+  const co = co64 || stco, nc = dv.getUint32(co.s + 4), chunkOff = k => co64 ? Number(dv.getBigUint64(co.s + 8 + 8 * k)) : dv.getUint32(co.s + 8 + 4 * k);
+  n = 0;
+  for (let k = 0, ne = dv.getUint32(stsc.s + 4); k < ne; k++) {
+    const fc = dv.getUint32(stsc.s + 8 + 12 * k), spc = dv.getUint32(stsc.s + 12 + 12 * k), nx = k + 1 < ne ? dv.getUint32(stsc.s + 8 + 12 * (k + 1)) : nc + 1;
+    for (let c = fc; c < nx && n < N; c++) { let a = chunkOff(c - 1); for (let j = 0; j < spc && n < N; j++) { off[n] = a; a += size[n]; n++; } }
+  }
+  if (stss) { for (let k = 0, ne = dv.getUint32(stss.s + 4); k < ne; k++) { const i = dv.getUint32(stss.s + 8 + 4 * k) - 1; if (i < N) key[i] = 1; } } else key.fill(1);
+  const order = [...Array(N).keys()].sort((a, b) => pts[a] - pts[b]), ptime = new Float64Array(N);
+  order.forEach((smp, p) => { ptime[p] = pts[smp] / ts + shift; });
+  return { file, codec, desc, cw, ch, N, off, size, pts, key, order, ptime, ts, shift, rot };
+}
+async function prepDecode(clip) {
+  const D = await demuxVideo(clip.file);
+  D.cfg = { codec: D.codec, description: D.desc, codedWidth: D.cw, codedHeight: D.ch, optimizeForLatency: false };
+  const sup = await VideoDecoder.isConfigSupported(D.cfg);
+  if (!sup || !sup.supported) throw new Error('decoder does not support ' + D.codec);
+  if (Math.abs(D.ptime[D.N - 1] - clip.dur) > 1.5) throw new Error('time line does not match the player');
+  return D;
+}
+// the decoded picture as the player would show it: same size, upright
+function decodedSnap(clip, fr) {
+  const D = clip.dmx;
+  if (!D.rot && fr.displayWidth === clip.vw && fr.displayHeight === clip.vh) return fr;
+  const c = clip.rotC || (clip.rotC = document.createElement('canvas'));
+  if (c.width !== clip.vw || c.height !== clip.vh) { c.width = clip.vw; c.height = clip.vh; }
+  const g = c.getContext('2d'), sw = D.rot % 180 ? clip.vh : clip.vw, sh = D.rot % 180 ? clip.vw : clip.vh;
+  if (D.rot === 90) g.setTransform(0, 1, -1, 0, clip.vw, 0); else if (D.rot === 180) g.setTransform(-1, 0, 0, -1, clip.vw, clip.vh); else if (D.rot === 270) g.setTransform(0, -1, 1, 0, 0, clip.vh); else g.setTransform(1, 0, 0, 1, 0, 0);
+  g.drawImage(fr, 0, 0, sw, sh); g.setTransform(1, 0, 0, 1, 0, 0);
+  return c;
+}
+Renderer.prototype.grabDecoded = async function (clip, frames, rate, emit, prog) {
+  const D = clip.dmx, T = D.ptime, half = .5 / EXP_FPS * rate + 1e-4;
+  // the picture each output frame needs: the last one that starts by its time
+  const pick = t => { if (t < T[0]) return 0; let lo = 0, hi = T.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (T[m] <= t) lo = m; else hi = m - 1; } return lo; };
+  const need = frames.map(fr => pick(fr.ls + half));
+  let lo = Infinity, hi = -1, minPts = Infinity;
+  for (const p of need) { const smp = D.order[p]; lo = Math.min(lo, smp); hi = Math.max(hi, smp); minPts = Math.min(minPts, D.pts[smp]); }
+  // start from the keyframe before (and before any picture shown earlier than it)
+  let st = lo; while (st > 0 && !D.key[st]) st--;
+  while (st > 0 && D.pts[st] > minPts) { st--; while (st > 0 && !D.key[st]) st--; }
+  const usOf = smp => Math.round(D.pts[smp] / D.ts * 1e6), presOf = new Map();
+  for (let smp = st; smp <= hi; smp++) presOf.set(usOf(smp), smp);
+  const posOf = new Map(); D.order.forEach((smp, p) => { if (smp >= st && smp <= hi) posOf.set(smp, p); });
+  let j = 0, err = null;
+  const onOut = fr => {
+    try {
+      const smp = presOf.get(fr.timestamp), p = smp == null ? -1 : posOf.get(smp);
+      if (p != null && p >= 0 && !err && !this.stopped) {
+        while (j < frames.length && need[j] <= p) {
+          clip.snap = decodedSnap(clip, fr); this.renderSourceFrame(frames[j], clip); clip.snap = null;
+          emit(frames[j].f); j++; prog.n = j;
+        }
+      }
+    } catch (e) { err = err || e; }
+    finally { clip.snap = null; fr.close(); }
+  };
+  const dec = new VideoDecoder({ output: onOut, error: e => { err = err || e; } });
+  let buf = null, bufAt = 0;
+  const read = async smp => {
+    const a = D.off[smp], n = D.size[smp];
+    if (!buf || a < bufAt || a + n > bufAt + buf.length) { bufAt = a; buf = new Uint8Array(await D.file.slice(a, a + Math.max(n, 4 << 20)).arrayBuffer()); }
+    return buf.subarray(a - bufAt, a - bufAt + n);
+  };
+  try {
+    dec.configure(D.cfg);
+    for (let smp = st; smp <= hi && !this.stopped && !err; smp++) {
+      if (document.hidden) await whenVisible();
+      const data = await read(smp);
+      if (data.length !== D.size[smp]) throw new Error('file ended early');
+      dec.decode(new EncodedVideoChunk({ type: D.key[smp] ? 'key' : 'delta', timestamp: usOf(smp), data }));
+      while (!err && !this.stopped && (dec.decodeQueueSize > 4 || this.queueFull())) { if (this.queueFull()) await this.drain(); else await sleep(2); }
+      if (j >= frames.length) break;
+    }
+    if (!err && !this.stopped && j < frames.length) await dec.flush();
+  } catch (e) { err = err || e; }
+  finally { try { dec.close(); } catch (e) {} clip.snap = null; }
+  if (err) throw err;
+  return j;
+};
 const EXP_SPEED_MAX = 3;   // fastest playback while grabbing frames (× real time); it slows down by itself if frames are missed
 Renderer.prototype.grabPiece = async function (clip, frames, rate, emit) {
   const el = clip.el, half = .5 / EXP_FPS * rate + 1e-4;
   P.activate(S.clips.indexOf(clip)); el.muted = true; el.pause(); this.src = clip;
+  this.grabStats = this.grabStats || { seen: 0, missed: 0, decoded: 0, played: 0 };
+  // first choice: decode the file directly (every picture exact); what is left, if anything, goes on with the player
+  if (EXP_DECODE && clip.dmx !== false && clip.file && typeof VideoDecoder === 'function' && typeof EncodedVideoChunk === 'function') {
+    if (!clip.dmx) clip.dmx = await prepDecode(clip).catch(e => { console.warn('direct decoding not available for', clip.name, '-', e && e.message); return false; });
+    if (clip.dmx) {
+      const prog = { n: 0 };
+      try { await this.grabDecoded(clip, frames, rate, emit, prog); }
+      catch (e) { console.warn('direct decoding stopped, going on with the player', clip.name, e); clip.dmx = false; }
+      this.grabStats.decoded += prog.n;
+      if (prog.n >= frames.length || this.stopped) return;
+      frames = frames.slice(prog.n);
+    }
+  }
+  this.grabStats.played += frames.length;
   const unsnap = () => { if (clip.snap) { try { clip.snap.close(); } catch (e) {} clip.snap = null; } };
   unsnap();
   await seekSure(el, frames[0].ls);
@@ -5826,7 +5992,7 @@ Renderer.prototype.grabPiece = async function (clip, frames, rate, emit) {
   if (this.grabErr) { const e = this.grabErr; this.grabErr = null; throw e; }
   // adapt the decoding speed: if source frames were missed, go slower on the next pieces
   if (seen > 10 && bad / seen > .03) this.speed = Math.max(.25, this.speed * .8);
-  this.grabStats = this.grabStats || { seen: 0, missed: 0 }; this.grabStats.seen += seen; this.grabStats.missed += bad;
+  this.grabStats.seen += seen; this.grabStats.missed += bad;
 };
 
 // a battle whose video is missing: "no signal" card with the battle number, then the usual finish screen and score

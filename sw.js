@@ -1,6 +1,6 @@
 // SpinCut offline support: the app files are kept in a cache so SpinCut opens without internet.
 // Online, the newest version is always loaded first (so updates arrive on their own).
-const CACHE = 'spincut-app-11';
+const CACHE = 'spincut-app-12';
 const CORE = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-64.png'];
 const coreUrls = new Set(CORE.map(p => new URL(p, self.location).href));
 
